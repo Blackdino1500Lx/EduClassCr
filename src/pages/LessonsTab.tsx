@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react'
 import type { ChangeEvent } from 'react'
 import type { Lesson, Student, Subject } from '../lib/data'
-import { db, qImages } from '../lib/data'
+import { db, qImages, hasPdf } from '../lib/data'
 import CreatePracticeModal from './CreatePracticeModal'
 import { Plus, Trash2, AlertTriangle, Loader2, FileText, Users, Eye, EyeOff, Upload, Sparkles, Image as ImageIcon } from 'lucide-react'
 
@@ -54,9 +54,11 @@ function SubjectSection({ subject, lessons, onToggleActive, onRemove, onCreatePr
               <button className="btn-outline sm" onClick={() => onToggleActive(l)}>
                 {l.isActive ? <><EyeOff size={13}/> Desactivar</> : <><Eye size={13}/> Activar</>}
               </button>
-              <button className="btn-primary sm" onClick={() => onCreatePractice(l)}>
-                <Sparkles size={13}/> Crear práctica
-              </button>
+              {hasPdf(l) && (
+                <button className="btn-primary sm" onClick={() => onCreatePractice(l)}>
+                  <Sparkles size={13}/> Crear práctica
+                </button>
+              )}
               <button className="btn-outline sm danger" onClick={() => onRemove(l.id)}>
                 <Trash2 size={13}/> Eliminar
               </button>
@@ -163,11 +165,13 @@ export default function LessonsTab({ lessons, students, reload }: Props) {
 
   const remove = async (id: string) => {
     if (!confirm('¿Eliminar esta lección?')) return
-    await db.lessons.delete(id); reload()
+    try { await db.lessons.delete(id); reload() }
+    catch (e: any) { alert('Error al eliminar:\n' + (e?.message ?? e)) }
   }
 
   const toggleActive = async (l: Lesson) => {
-    await db.lessons.update({ ...l, isActive: !l.isActive }); reload()
+    try { await db.lessons.update({ ...l, isActive: !l.isActive }); reload() }
+    catch (e: any) { alert('Error al guardar:\n' + (e?.message ?? e)) }
   }
 
   const lessonsBySubject = SUBJECTS.map(subject => ({

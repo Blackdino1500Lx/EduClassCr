@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import JSZip from 'jszip'
 import type { Lesson, Student, Subject, Grade } from '../lib/data'
-import { db, qImages } from '../lib/data'
+import { db, qImages, hasPdf } from '../lib/data'
 import CreatePracticeModal from './CreatePracticeModal'
 import {
   Upload, FileText, Search, Eye, EyeOff, Users, X, AlertTriangle,
@@ -56,7 +56,7 @@ interface UploadJob {
 
 // ── Assign modal ─────────────────────────────────────────────────
 function AssignModal({ lesson, students, onClose, onSave }: {
-  lesson: Lesson; students: Student[]; onClose: () => void; onSave: (ids: string[]) => void
+  lesson: Lesson; students: Student[]; onClose: () => void; onSave: (ids: string[]) => Promise<void>
 }) {
   const [selected, setSelected] = useState<string[]>(lesson.assignedTo)
   const [saving, setSaving]     = useState(false)
@@ -66,8 +66,9 @@ function AssignModal({ lesson, students, onClose, onSave }: {
 
   const save = async () => {
     setSaving(true)
-    await onSave(selected)
-    setSaving(false)
+    try { await onSave(selected) }
+    catch (e: any) { alert('Error guardando la asignación:\n' + (e?.message ?? e)) }
+    finally { setSaving(false) }
   }
 
   return (
@@ -154,9 +155,11 @@ function SubjectSection({ subject, lessons, students, onAssign, onToggleActive, 
               <button className={`btn-outline sm ${l.isActive ? 'btn-danger-outline' : ''}`} onClick={() => onToggleActive(l)}>
                 {l.isActive ? <><EyeOff size={13}/> Desactivar</> : <><Eye size={13}/> Activar</>}
               </button>
-              <button className="btn-primary sm" onClick={() => onCreatePractice(l)}>
-                <Sparkles size={13}/> Crear práctica
-              </button>
+              {hasPdf(l) && (
+                <button className="btn-primary sm" onClick={() => onCreatePractice(l)}>
+                  <Sparkles size={13}/> Crear práctica
+                </button>
+              )}
               {l.examKey && (
                 <label className="btn-outline sm" style={{cursor:'pointer'}}>
                   <ImageIcon size={13}/> Imágenes
@@ -380,7 +383,8 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
 
   // ── Toggle active + assign + add images ────────────────────────
   const toggleActive = async (l: Lesson) => {
-    await db.lessons.update({ ...l, isActive: !l.isActive }); reload()
+    try { await db.lessons.update({ ...l, isActive: !l.isActive }); reload() }
+    catch (e: any) { alert('Error al guardar:\n' + (e?.message ?? e)) }
   }
 
   const deleteLesson = async (l: Lesson) => {
@@ -487,7 +491,12 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
                 </div>
                 <div className="field">
                   <label>Grado *</label>
-                  <select value={pendingGrade} onChange={e => setPendingGrade(e.target.value as Grade)}>
+                  <select value={pendingGrade} onChange={e => {
+                    // El filtro por grado busca el grado en el título: mantenerlo en sincronía.
+                    const g = e.target.value as Grade
+                    setPendingTitle(t => t.startsWith(pendingGrade) ? g + t.slice(pendingGrade.length) : t)
+                    setPendingGrade(g)
+                  }}>
                     {GRADES.map(g => <option key={g}>{g}</option>)}
                   </select>
                 </div>

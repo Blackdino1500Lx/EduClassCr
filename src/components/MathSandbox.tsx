@@ -180,7 +180,7 @@ export default function MathSandbox({
     if (!c) return
     saveHistory()
     c.getContext('2d')!.clearRect(0, 0, c.width, c.height)
-    emitCanvas()
+    onCanvasChange('')   // lienzo vacío = sin dibujo (no cuenta como respondida)
   }
 
   // ── Render ─────────────────────────────────────────────────────
@@ -228,9 +228,8 @@ export default function MathSandbox({
         />
       )}
 
-      {/* DRAW MODE */}
-      {mode === 'draw' && (
-        <div className="sandbox-draw-area">
+      {/* DRAW MODE — el canvas queda montado (oculto en modo texto) para no perder el dibujo */}
+      <div className="sandbox-draw-area" style={mode === 'draw' ? undefined : { display: 'none' }}>
 
           {/* Toolbar */}
           <div className="sandbox-toolbar">
@@ -314,8 +313,7 @@ export default function MathSandbox({
           <p className="sandbox-hint">
             💡 Usá los dedos o el mouse para dibujar. Cambiá a <strong>Texto</strong> si necesitás escribir.
           </p>
-        </div>
-      )}
+      </div>
     </div>
   )
 }

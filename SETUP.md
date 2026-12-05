@@ -15,7 +15,7 @@
 
 1. En el dashboard de tu proyecto, andá a **SQL Editor** (ícono de terminal)
 2. Click en **New query**
-3. Pegá TODO el contenido del archivo `schema.sql` que está junto a este README
+3. Las tablas viven en el schema `educlass` del Supabase propio. Los cambios de base están en `supabase/migrations/` (correr en orden)
 4. Click en **Run** (o Ctrl+Enter)
 5. Deberías ver "Success. No rows returned"
 
@@ -91,7 +91,7 @@ src/
     TeacherPortal.tsx  # Portal docente (login con email/password)
   App.tsx
   index.css
-schema.sql         # SQL para crear las tablas en Supabase
+supabase/migrations/  # Cambios de base (RLS, RPC de alumnos)
 .env               # Variables de entorno (NO subir a GitHub)
 ```
 

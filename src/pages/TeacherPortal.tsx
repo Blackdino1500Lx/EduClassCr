@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import type { AppView } from '../App'
-import { db, auth } from '../lib/data'
+import { db, auth, hasPdf, autoScore } from '../lib/data'
 import type { Student, Practice, Submission, Question, Subject, Grade, Level, Lesson } from '../lib/data'
 import {
   ArrowLeft, Users, BookOpen, ClipboardList, Plus, Trash2,
@@ -39,7 +39,8 @@ export default function TeacherPortal({ setView }: Props) {
     return unsub
   }, [])
 
-  useEffect(() => { if (session) reload() }, [session])
+  const isProfe = session?.user?.app_metadata?.role === 'profe'
+  useEffect(() => { if (session && isProfe) reload() }, [session, isProfe])
 
   const reload = async () => {
     if (!loadedOnce.current) setLoading(true)
@@ -67,6 +68,21 @@ export default function TeacherPortal({ setView }: Props) {
   }
 
   if (checking) return <div className="portal-root flex-center"><Loader2 size={32} className="spin"/></div>
+
+  // Las apps comparten Auth: una cuenta que no es de profe no ve nada (RLS), mejor decirlo.
+  if (session && !isProfe) return (
+    <div className="portal-root">
+      <div className="portal-header">
+        <button className="back-btn" onClick={() => setView('landing')}><ArrowLeft size={16}/> Volver al inicio</button>
+      </div>
+      <div className="login-card">
+        <div className="login-icon teacher-icon"><Lock size={32}/></div>
+        <h2>Sin acceso docente</h2>
+        <p>La cuenta {session.user?.email} no tiene permisos de tutora en EduClass.</p>
+        <button className="btn-primary w-full" onClick={handleSignOut}><LogOut size={15}/> Salir</button>
+      </div>
+    </div>
+  )
 
   if (!session) return (
     <div className="portal-root">
@@ -240,7 +256,7 @@ function StudentsTab({ students, reload }: { students: Student[], reload: () => 
               <div className="sr-avatar">{s.firstName[0]}{s.lastName[0]}</div>
               <div className="sr-info"><strong>{s.firstName} {s.lastName}</strong><span>{s.grade} · {s.level}</span></div>
               <div className="sr-pin"><Lock size={12}/> PIN: <strong>{s.pin}</strong></div>
-              <button className="icon-btn danger" onClick={async () => { if (confirm(`¿Eliminar a ${s.firstName}?`)) { await db.students.delete(s.id); reload() } }}><Trash2 size={15}/></button>
+              <button className="icon-btn danger" onClick={async () => { if (confirm(`¿Eliminar a ${s.firstName}?`)) { try { await db.students.delete(s.id); reload() } catch (e: any) { alert('Error al eliminar:\n' + (e?.message ?? e)) } } }}><Trash2 size={15}/></button>
             </div>
           ))
         }
@@ -323,7 +339,7 @@ function PracticesTab({ practices, students, lessons, reload }: { practices: Pra
             }}
           >
             <option value="">📄 Crear desde la Biblioteca…</option>
-            {lessons.filter(l => l.fileUrl || l.pageImages?.length).map(l => (
+            {lessons.filter(hasPdf).map(l => (
               <option key={l.id} value={l.id}>{l.title}</option>
             ))}
           </select>
@@ -450,7 +466,7 @@ function PracticesTab({ practices, students, lessons, reload }: { practices: Pra
               <div className="practice-card" key={p.id}>
                 <div className="pc-top">
                   <span className={`subject-badge sb-${p.subject.split(' ')[0].toLowerCase()}`}>{p.subject}</span>
-                  <button className="icon-btn danger sm" onClick={async () => { if(confirm('¿Eliminar práctica?')) { await db.practices.delete(p.id); reload() }}}><Trash2 size={14}/></button>
+                  <button className="icon-btn danger sm" onClick={async () => { if(confirm('¿Eliminar práctica?')) { try { await db.practices.delete(p.id); reload() } catch (e: any) { alert('Error al eliminar:\n' + (e?.message ?? e)) } }}}><Trash2 size={14}/></button>
                 </div>
                 <h3>{p.title}</h3>
                 {lesson && <p className="lesson-link-badge">📚 Lección: {lesson.title}</p>}
@@ -484,10 +500,13 @@ function ReviewsTab({ submissions, practices, students, reload }: { submissions:
   const saveReview = async (sub: Submission) => {
     const p = getPractice(sub.practiceId)
     const maxScore = p?.questions.reduce((a,q) => a+q.points, 0) ?? 100
-    const score = parseInt(scores[sub.id] ?? '0')
-    if (isNaN(score) || score < 0 || score > maxScore) { alert(`Puntaje debe ser 0–${maxScore}`); return }
+    const raw   = scores[sub.id] ?? defaultScore(p, sub)
+    if (raw.trim() === '') { alert('Ingresá el puntaje antes de guardar.'); return }
+    const score = Number(raw)
+    if (!Number.isInteger(score) || score < 0 || score > maxScore) { alert(`Puntaje debe ser un número entero de 0 a ${maxScore}`); return }
     setSaving(sub.id)
     try { await db.submissions.update({ ...sub, reviewed: true, score, teacherNote: notes[sub.id] ?? '' }); await reload() }
+    catch (e: any) { alert('Error guardando la revisión:\n' + (e?.message ?? e)) }
     finally { setSaving(null) }
   }
 
@@ -505,6 +524,12 @@ function ReviewsTab({ submissions, practices, students, reload }: { submissions:
         {reviewed.map(sub => <ReviewCard key={sub.id} sub={sub} expanded={expanded} setExpanded={setExpanded} scores={scores} setScores={setScores} notes={notes} setNotes={setNotes} getStudent={getStudent} getPractice={getPractice} saveReview={saveReview} saving={saving}/>)}</>}
     </div>
   )
+}
+
+// Prellena con los puntos de opción múltiple ya acertados; si no hay
+// preguntas de opción múltiple queda vacío y hay que escribir el puntaje.
+function defaultScore(practice: Practice | undefined, sub: Submission): string {
+  return practice?.questions.some(q => q.type === 'multiple') ? String(autoScore(practice, sub)) : ''
 }
 
 function ReviewCard({ sub, expanded, setExpanded, scores, setScores, notes, setNotes, getStudent, getPractice, saveReview, saving }: any) {
@@ -543,7 +568,16 @@ function ReviewCard({ sub, expanded, setExpanded, scores, setScores, notes, setN
                         Respondió: <strong>{q.options?.[ans?.value as number] ?? '—'}</strong>
                         {!correct && <span> · Correcta: {q.options?.[q.correctOption!]}</span>}
                       </div>
-                    : <>
+                    : null}
+                  {q.type === 'multiple' && ans?.text && <div className="rq-answer open">{ans.text}</div>}
+                  {q.type === 'multiple' && ans?.canvasImage && (
+                    <div className="rq-canvas-wrap">
+                      <p className="rq-canvas-label">🎨 Dibujo del alumno:</p>
+                      <img src={ans.canvasImage} alt="Desarrollo dibujado" className="rq-canvas-img"/>
+                    </div>
+                  )}
+                  {q.type !== 'multiple' && (
+                      <>
                         {ans?.value
                           ? <div className="rq-answer open">{String(ans.value)}</div>
                           : !ans?.canvasImage && <div className="rq-answer open"><em>Sin respuesta</em></div>
@@ -555,7 +589,7 @@ function ReviewCard({ sub, expanded, setExpanded, scores, setScores, notes, setN
                           </div>
                         )}
                       </>
-                  }
+                  )}
                 </div>
               )
             })}
@@ -564,8 +598,8 @@ function ReviewCard({ sub, expanded, setExpanded, scores, setScores, notes, setN
             <div className="review-actions">
               <div className="score-input-row">
                 <label>Puntaje (máx {maxScore})</label>
-                <input type="number" min={0} max={maxScore} value={scores[sub.id]??''}
-                  onChange={e => setScores((s: any) => ({...s, [sub.id]: e.target.value}))} placeholder="0"/>
+                <input type="number" min={0} max={maxScore} value={scores[sub.id] ?? defaultScore(practice, sub)}
+                  onChange={e => setScores((s: any) => ({...s, [sub.id]: e.target.value}))} placeholder="Puntaje"/>
               </div>
               <div className="field full">
                 <label>Nota para el alumno</label>
