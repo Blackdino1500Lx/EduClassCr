@@ -85,7 +85,7 @@ export default function CreatePracticeModal({ lesson, file, initialSubject, stud
           id:            uid(),
           text:          p.text,
           type:          (isMath && p.options.length === 0) ? 'open' : 'multiple',
-          options:       p.options.length >= 3 ? p.options.slice(0, 4) : ['', '', '', ''],
+          options:       p.options.length >= 2 ? p.options.slice(0, 5) : ['', '', '', ''],
           correctOption: 0,
           points:        isMath ? 10 : 5,
           imageUrl:      img?.imageUrl,
