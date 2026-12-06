@@ -37,6 +37,7 @@ export interface Practice {
 export interface Answer {
   questionId: string
   value: string | number
+  text?: string          // desarrollo escrito en preguntas de opción múltiple con sandbox
   canvasImage?: string   // imagen PNG base64 del sandbox (solo preguntas con hasSandbox)
 }
 export interface Submission {
@@ -71,10 +72,6 @@ export const db = {
       if (error) throw error; return toStudent(data)
     },
     async delete(id: string) { const { error } = await supabase.from('students').delete().eq('id', id); if (error) throw error },
-    async findByPin(pin: string): Promise<Student | null> {
-      const { data, error } = await supabase.from('students').select('*').eq('pin', pin).maybeSingle()
-      if (error) throw error; return data ? toStudent(data) : null
-    },
     async isPinTaken(pin: string, excludeId?: string): Promise<boolean> {
       let q = supabase.from('students').select('id').eq('pin', pin)
       if (excludeId) q = q.neq('id', excludeId)
@@ -100,11 +97,6 @@ export const db = {
       if (error) throw error
     },
     async delete(id: string) { const { error } = await supabase.from('lessons').delete().eq('id', id); if (error) throw error },
-    async forStudent(studentId: string): Promise<Lesson[]> {
-      const { data, error } = await supabase.from('lessons').select('*').eq('is_active', true)
-      if (error) throw error
-      return (data ?? []).map(toLesson).filter(l => l.assignedTo.includes(studentId))
-    },
   },
 
   practices: {
@@ -119,11 +111,6 @@ export const db = {
       if (error) throw error; return toPractice(data)
     },
     async delete(id: string) { const { error } = await supabase.from('practices').delete().eq('id', id); if (error) throw error },
-    async forStudent(studentId: string): Promise<Practice[]> {
-      const { data, error } = await supabase.from('practices').select('*').eq('is_active', true)
-      if (error) throw error
-      return (data ?? []).map(toPractice).filter(p => p.assignedTo.includes(studentId))
-    },
   },
 
   submissions: {
@@ -140,16 +127,6 @@ export const db = {
     async update(s: Submission) {
       const { error } = await supabase.from('submissions').update({ score: s.score ?? null, reviewed: s.reviewed, teacher_note: s.teacherNote ?? null }).eq('id', s.id)
       if (error) throw error
-    },
-    async exists(studentId: string, practiceId: string): Promise<boolean> {
-      const { data } = await supabase.from('submissions').select('id').eq('student_id', studentId).eq('practice_id', practiceId).maybeSingle()
-      return !!data
-    },
-    async doneIds(studentId: string): Promise<string[]> {
-      const { data, error } = await supabase.from('submissions')
-        .select('practice_id').eq('student_id', studentId)
-      if (error) throw error
-      return (data ?? []).map((r: any) => r.practice_id)
     },
   },
 
@@ -179,6 +156,66 @@ export const auth = {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, s) => cb(s))
     return () => subscription.unsubscribe()
   },
+}
+
+// ── Alumno (RPC en el servidor) ──────────────────────────────────
+// Los alumnos no tienen acceso directo a las tablas: entran con el PIN,
+// reciben un token y todo pasa por funciones que validan en el servidor.
+// Las preguntas llegan sin correctOption y la nota se calcula allá.
+export class StudentApiError extends Error {
+  constructor(message: string, public code: 'session' | 'rate_limit' | 'duplicate' | 'unavailable' | 'invalid' | 'network') {
+    super(message)
+  }
+}
+
+function toStudentError(error: any): StudentApiError {
+  const map: Record<string, StudentApiError['code']> = {
+    PT401: 'session', PT429: 'rate_limit', PT409: 'duplicate', PT404: 'unavailable', PT400: 'invalid',
+  }
+  const code = map[error?.code as string]
+  return code
+    ? new StudentApiError(error.message, code)
+    : new StudentApiError('Error de conexión. Intentá de nuevo.', 'network')
+}
+
+export interface StudentHome { practices: Practice[]; lessons: Lesson[]; doneIds: string[] }
+
+export const studentApi = {
+  async login(pin: string): Promise<{ token: string; student: Student } | null> {
+    const { data, error } = await supabase.rpc('student_login', { p_pin: pin })
+    if (error) throw toStudentError(error)
+    return data ? { token: data.token, student: { ...data.student, pin: '' } } : null
+  },
+  async home(token: string): Promise<StudentHome> {
+    const { data, error } = await supabase.rpc('student_home', { p_token: token })
+    if (error) throw toStudentError(error)
+    return {
+      practices: (data.practices ?? []).map((p: any) => ({ ...p, description: p.description ?? '', dueDate: p.dueDate ?? undefined, lessonId: p.lessonId ?? undefined, assignedTo: [] })),
+      lessons:   (data.lessons ?? []).map((l: any) => ({ ...l, content: l.content ?? undefined, fileUrl: l.fileUrl ?? undefined, fileName: l.fileName ?? undefined, youtubeUrl: l.youtubeUrl ?? undefined, pageImages: l.pageImages ?? undefined, assignedTo: [] })),
+      doneIds:   data.doneIds ?? [],
+    }
+  },
+  async submit(token: string, practiceId: string, answers: Answer[], flags: string[]): Promise<void> {
+    const { error } = await supabase.rpc('submit_practice', {
+      p_token: token, p_practice_id: practiceId, p_answers: answers, p_flags: flags,
+    })
+    if (error) throw toStudentError(error)
+  },
+}
+
+// ── Helpers ──────────────────────────────────────────────────────
+// Solo se pueden extraer preguntas de lecciones con PDF.
+export const hasPdf = (l: Lesson) =>
+  !!l.fileUrl && (l.fileName ?? l.fileUrl).toLowerCase().split('?')[0].endsWith('.pdf')
+
+// Puntos de opción múltiple ya acertados en una entrega (para prellenar la revisión).
+export function autoScore(practice: Practice | undefined, sub: Submission): number {
+  if (!practice) return 0
+  return practice.questions.reduce((acc, q) => {
+    if (q.type !== 'multiple') return acc
+    const ans = sub.answers.find(a => a.questionId === q.id)
+    return ans?.value === q.correctOption ? acc + (Number(q.points) || 0) : acc
+  }, 0)
 }
 
 // ── Question Images ───────────────────────────────────────────────

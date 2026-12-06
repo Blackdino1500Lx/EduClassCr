@@ -85,7 +85,7 @@ export default function CreatePracticeModal({ lesson, file, initialSubject, stud
           id:            uid(),
           text:          p.text,
           type:          (isMath && p.options.length === 0) ? 'open' : 'multiple',
-          options:       p.options.length >= 3 ? p.options.slice(0, 4) : ['', '', '', ''],
+          options:       p.options.length >= 2 ? p.options.slice(0, 5) : ['', '', '', ''],
           correctOption: 0,
           points:        isMath ? 10 : 5,
           imageUrl:      img?.imageUrl,
@@ -289,8 +289,8 @@ export default function CreatePracticeModal({ lesson, file, initialSubject, stud
                           <div className="options-builder">
                             {q.options.map((opt,oi) => (
                               <div key={oi} className="opt-row">
-                                <input type="radio" name={`correct-${q.id}`} checked={q.correctOption===oi}
-                                  onChange={() => { updateQ(q.id,{correctOption:oi}); setAnswered(s => new Set(s).add(q.id)) }}/>
+                                <input type="radio" name={`correct-${q.id}`} checked={q.correctOption===oi} readOnly
+                                  onClick={() => { updateQ(q.id,{correctOption:oi}); setAnswered(s => new Set(s).add(q.id)) }}/>
                                 <span className="opt-letter">{String.fromCharCode(65+oi)}</span>
                                 <input type="text" value={opt}
                                   onChange={e => { const opts=[...(q.options??[])]; opts[oi]=e.target.value; updateQ(q.id,{options:opts}) }}/>

@@ -1,15 +1,12 @@
-import { useState, useRef, useCallback, useEffect } from 'react'
+import { useState, useRef, useCallback } from 'react'
 import type { AppView } from '../App'
-import type { Student, Practice, Lesson } from '../lib/data'
-import { db } from '../lib/data'
+import type { Student, Practice, Lesson, Answer } from '../lib/data'
+import { studentApi, StudentApiError } from '../lib/data'
 import { ArrowLeft, BookOpen, Lock, AlertTriangle, CheckCircle, Clock, Send, ChevronRight, Loader2, FileText, ChevronDown, ChevronUp } from 'lucide-react'
 import MathSandbox from '../components/MathSandbox'
 
 interface Props {
-  setView?: (v: AppView) => void
-  student?: Student
-  teacher?: { id: string; [key: string]: any }
-  onLogout?: () => void
+  setView: (v: AppView) => void
 }
 type Screen = 'login' | 'home' | 'lesson' | 'practice'
 
@@ -62,10 +59,11 @@ function SecureTextarea({ value, onChange, isMath, placeholder, flagsRef }: {
   )
 }
 
-export default function StudentPortal({ setView, student: studentProp, onLogout }: Props) {
-  const [screen, setScreen]             = useState<Screen>(studentProp ? 'home' : 'login')
+export default function StudentPortal({ setView }: Props) {
+  const [screen, setScreen]             = useState<Screen>('login')
   const [pin, setPin]                   = useState('')
-  const [student, setStudent]           = useState<Student | null>(studentProp ?? null)
+  const [token, setToken]               = useState<string | null>(null)
+  const [student, setStudent]           = useState<Student | null>(null)
   const [practices, setPractices]       = useState<Practice[]>([])
   const [lessons, setLessons]           = useState<Lesson[]>([])
   const [activePractice, setActive]     = useState<Practice | null>(null)
@@ -80,30 +78,29 @@ export default function StudentPortal({ setView, student: studentProp, onLogout 
   const [lessonExpanded, setLessonExpanded] = useState(true)
   const flagsRef = useRef<string[]>([])
 
-  useEffect(() => {
-    if (studentProp) {
-      db.practices.forStudent(studentProp.id).then(setPractices)
-      db.lessons.forStudent(studentProp.id).then(setLessons)
-      db.submissions.doneIds(studentProp.id).then(ids => setSubmittedIds(new Set(ids)))
-    }
-  }, [studentProp?.id])
+  // Sesión vencida o inválida: volver al login con el mensaje del servidor.
+  const backToLogin = (msg: string) => {
+    setToken(null); setStudent(null); setPin(''); setActive(null); setActiveLesson(null)
+    setLoginErr(msg); setScreen('login')
+  }
 
   const handleLogin = async () => {
     if (pin.length !== 4) { setLoginErr('El PIN debe ser de 4 dígitos'); return }
     setLoggingIn(true); setLoginErr('')
     try {
-      const found = await db.students.findByPin(pin)
-      if (!found) { setLoginErr('PIN incorrecto. Consultá con tu tutora.'); return }
-      const [assigned, allLessons, doneIds] = await Promise.all([
-        db.practices.forStudent(found.id),
-        db.lessons.forStudent(found.id),
-        db.submissions.doneIds(found.id),
-      ])
-      const doneSet = new Set(doneIds)
-      setStudent(found); setPractices(assigned); setLessons(allLessons); setSubmittedIds(doneSet); setScreen('home')
-    } catch (_e) { setLoginErr('Error de conexión. Intentá de nuevo.') }
+      const res = await studentApi.login(pin)
+      if (!res) { setLoginErr('PIN incorrecto. Consultá con tu tutora.'); return }
+      const home = await studentApi.home(res.token)
+      setToken(res.token); setStudent(res.student)
+      setPractices(home.practices); setLessons(home.lessons); setSubmittedIds(new Set(home.doneIds))
+      setScreen('home')
+    } catch (e) {
+      setLoginErr(e instanceof StudentApiError ? e.message : 'Error de conexión. Intentá de nuevo.')
+    }
     finally { setLoggingIn(false) }
   }
+
+  const goLanding = () => { setToken(null); setStudent(null); setView('landing') }
 
   const startPractice = (p: Practice) => {
     const lesson = p.lessonId ? lessons.find(l => l.id === p.lessonId) ?? null : null
@@ -114,38 +111,37 @@ export default function StudentPortal({ setView, student: studentProp, onLogout 
 
   const setAnswer = (qId: string, val: string | number) => setAnswers(prev => ({ ...prev, [qId]: val }))
 
+  // Opción múltiple: tiene que haber una opción elegida (el dibujo es solo desarrollo).
+  // Desarrollo: vale el texto o el dibujo.
+  const isAnswered = (q: Practice['questions'][number]) =>
+    q.type === 'multiple'
+      ? typeof answers[q.id] === 'number'
+      : (answers[q.id] !== undefined && String(answers[q.id]).trim() !== '') || !!canvasImages[q.id]
+
   const handleSubmit = async () => {
-    if (!activePractice || !student) return
-    const unanswered = activePractice.questions.filter(q => {
-      const answered  = answers[q.id] !== undefined && answers[q.id] !== ''
-      const hasCanvas = !!canvasImages[q.id]
-      return !answered && !hasCanvas
-    })
+    if (!activePractice || !student || !token) return
+    const unanswered = activePractice.questions.filter(q => !isAnswered(q))
     if (unanswered.length > 0) { alert(`Faltan ${unanswered.length} pregunta(s) por responder.`); return }
 
-    const hasOpen    = activePractice.questions.some(q => q.type === 'open')
-    const hasSandbox = activePractice.questions.some(q => q.hasSandbox)
-    let autoScore = 0
-    activePractice.questions.forEach(q => {
-      if (q.type === 'multiple' && answers[q.id] === q.correctOption) autoScore += q.points
-    })
+    const payload: Answer[] = activePractice.questions.map(q => ({
+      questionId:  q.id,
+      value:       answers[q.id] ?? '',
+      text:        q.type === 'multiple' && q.hasSandbox ? String(answers[`${q.id}_text`] ?? '') || undefined : undefined,
+      canvasImage: q.hasSandbox ? (canvasImages[q.id] || undefined) : undefined,
+    }))
 
     setSubmitting(true)
     try {
-      await db.submissions.add({
-        practiceId: activePractice.id, studentId: student.id,
-        answers: activePractice.questions.map(q => ({
-          questionId: q.id,
-          value: answers[q.id] ?? '',
-          canvasImage: q.hasSandbox ? (canvasImages[q.id] ?? undefined) : undefined,
-        })),
-        score: hasOpen ? undefined : autoScore,
-        reviewed: !hasOpen && !hasSandbox,
-        antiCheatFlags: flagsRef.current, teacherNote: undefined,
-      })
+      await studentApi.submit(token, activePractice.id, payload, flagsRef.current)
       setSubmittedIds(prev => new Set([...prev, activePractice.id]))
       setSubmitted(true)
-    } catch (_e) { alert('Error al entregar. Intentá de nuevo.') }
+    } catch (e) {
+      if (e instanceof StudentApiError && e.code === 'session') { backToLogin(e.message); return }
+      if (e instanceof StudentApiError && e.code === 'duplicate') {
+        setSubmittedIds(prev => new Set([...prev, activePractice.id]))
+      }
+      alert(e instanceof StudentApiError ? e.message : 'Error al entregar. Intentá de nuevo.')
+    }
     finally { setSubmitting(false) }
   }
 
@@ -153,7 +149,7 @@ export default function StudentPortal({ setView, student: studentProp, onLogout 
   if (screen === 'login') return (
     <div className="portal-root">
       <div className="portal-header">
-        <button className="back-btn" onClick={() => onLogout ? onLogout() : setView?.('landing')}><ArrowLeft size={16}/> Volver al inicio</button>
+        <button className="back-btn" onClick={goLanding}><ArrowLeft size={16}/> Volver al inicio</button>
       </div>
       <div className="login-card">
         <div className="login-icon"><BookOpen size={32}/></div>
@@ -178,7 +174,7 @@ export default function StudentPortal({ setView, student: studentProp, onLogout 
   if (screen === 'home' && student) return (
     <div className="portal-root">
       <div className="portal-header">
-        <button className="back-btn" onClick={() => onLogout ? onLogout() : setView?.('landing')}><ArrowLeft size={16}/> Inicio</button>
+        <button className="back-btn" onClick={goLanding}><ArrowLeft size={16}/> Inicio</button>
         <div className="student-chip">{student.firstName} {student.lastName} · {student.grade} · {student.level}</div>
       </div>
       <div className="portal-content">
@@ -299,9 +295,7 @@ export default function StudentPortal({ setView, student: studentProp, onLogout 
   // ── PRACTICE ─────────────────────────────────────────────────────
   if (screen === 'practice' && activePractice && student) {
     const isMath = activePractice.subject === 'Matemáticas'
-    const answeredCount = activePractice.questions.filter(q =>
-      (answers[q.id] !== undefined && answers[q.id] !== '') || !!canvasImages[q.id]
-    ).length
+    const answeredCount = activePractice.questions.filter(isAnswered).length
 
     if (submitted) return (
       <div className="portal-root">
