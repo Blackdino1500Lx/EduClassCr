@@ -10,6 +10,7 @@ import {
 import LessonsTab from './LessonsTab'
 import LibraryTab from './LibraryTab'
 import CreatePracticeModal from './CreatePracticeModal'
+import { SecureImage } from '../lib/files'
 
 interface Props { setView: (v: AppView) => void }
 type Tab = 'students' | 'library' | 'lessons' | 'practices' | 'reviews'
@@ -269,47 +270,9 @@ function StudentsTab({ students, reload }: { students: Student[], reload: () => 
 // PRACTICES TAB
 // ══════════════════════════════════════════════════════════════════
 function PracticesTab({ practices, students, lessons, reload }: { practices: Practice[], students: Student[], lessons: Lesson[], reload: () => void }) {
-  const [showForm, setShowForm]           = useState(false)
-  const [createFromLesson, setCreateFromLesson] = useState<Lesson | null>(null)
-  const [uploadFile, setUploadFile]       = useState<File | null>(null)
-  const pdfInputRef                       = useRef<HTMLInputElement>(null)
-  const [saving, setSaving]               = useState(false)
-  const [err, setErr]                     = useState('')
-  const [form, setForm]                   = useState({
-    title: '', subject: SUBJECTS[0] as Subject, description: '',
-    dueDate: '', assignedTo: [] as string[], questions: [] as Question[],
-    lessonId: '' as string,
-  })
-
-  const uid = () => Math.random().toString(36).slice(2, 10)
-
-  const addQuestion = () => {
-    const isMath = form.subject === 'Matemáticas'
-    setForm(f => ({
-      ...f,
-      questions: [...f.questions, { id: uid(), text: '', points: 5, type: isMath ? 'open' : 'multiple', options: isMath ? undefined : ['','','',''], correctOption: 0 }]
-    }))
-  }
-
-  const updateQ = (id: string, patch: Partial<Question>) =>
-    setForm(f => ({ ...f, questions: f.questions.map(q => q.id === id ? { ...q, ...patch } : q) }))
-
-  const removeQ = (id: string) => setForm(f => ({ ...f, questions: f.questions.filter(q => q.id !== id) }))
-
-  const save = async () => {
-    if (!form.title.trim())           { setErr('El título es requerido'); return }
-    if (form.questions.length === 0)  { setErr('Agregá al menos una pregunta'); return }
-    if (form.assignedTo.length === 0) { setErr('Asigná a al menos un alumno'); return }
-    const bad = form.questions.find(q => !q.text.trim() || (q.type === 'multiple' && q.options?.some(o => !o.trim())))
-    if (bad) { setErr('Completá todas las preguntas y opciones'); return }
-    setSaving(true); setErr('')
-    try {
-      await db.practices.add({ ...form, isActive: true, lessonId: form.lessonId || undefined })
-      await reload(); setShowForm(false)
-      setForm({ title: '', subject: SUBJECTS[0], description: '', dueDate: '', assignedTo: [], questions: [], lessonId: '' })
-    } catch (e: any) { setErr(e.message ?? 'Error guardando práctica') }
-    finally { setSaving(false) }
-  }
+  // Las tres formas de crear usan el mismo modal (igual que Biblioteca y Lecciones).
+  const [modal, setModal]   = useState<{ lesson?: Lesson; file?: File } | null>(null)
+  const pdfInputRef         = useRef<HTMLInputElement>(null)
 
   return (
     <div>
@@ -323,7 +286,7 @@ function PracticesTab({ practices, students, lessons, reload }: { practices: Pra
             style={{display:'none'}}
             onChange={e => {
               const f = e.target.files?.[0]
-              if (f) setUploadFile(f)
+              if (f) setModal({ file: f })
               e.target.value = ''
             }}
           />
@@ -335,7 +298,7 @@ function PracticesTab({ practices, students, lessons, reload }: { practices: Pra
             value=""
             onChange={e => {
               const lesson = lessons.find(l => l.id === e.target.value)
-              if (lesson) setCreateFromLesson(lesson)
+              if (lesson) setModal({ lesson })
             }}
           >
             <option value="">📄 Crear desde la Biblioteca…</option>
@@ -343,118 +306,19 @@ function PracticesTab({ practices, students, lessons, reload }: { practices: Pra
               <option key={l.id} value={l.id}>{l.title}</option>
             ))}
           </select>
-          <button className="btn-primary" onClick={() => setShowForm(v => !v)}><Plus size={15}/> Nueva práctica</button>
+          <button className="btn-primary" onClick={() => setModal({})}><Plus size={15}/> Nueva práctica</button>
         </div>
       </div>
 
-      {createFromLesson && (
+      {modal && (
         <CreatePracticeModal
-          lesson={createFromLesson}
+          lesson={modal.lesson}
+          file={modal.file}
+          lessons={lessons}
           students={students}
-          onClose={() => setCreateFromLesson(null)}
-          onSaved={() => { setCreateFromLesson(null); reload() }}
+          onClose={() => setModal(null)}
+          onSaved={() => { setModal(null); reload() }}
         />
-      )}
-
-      {uploadFile && (
-        <CreatePracticeModal
-          file={uploadFile}
-          initialSubject={form.subject}
-          students={students}
-          onClose={() => setUploadFile(null)}
-          onSaved={() => { setUploadFile(null); reload() }}
-        />
-      )}
-
-      {showForm && (
-        <div className="form-card">
-          <h3>Crear práctica</h3>
-          <div className="form-grid">
-            <div className="field"><label>Título</label>
-              <input value={form.title} onChange={e => setForm(f => ({...f, title: e.target.value}))} placeholder="Fracciones – Práctica 1"/>
-            </div>
-            <div className="field"><label>Materia</label>
-              <select value={form.subject} onChange={e => setForm(f => ({...f, subject: e.target.value as Subject, questions: []}))}>
-                {SUBJECTS.map(s => <option key={s}>{s}</option>)}
-              </select>
-            </div>
-
-            <div className="field full">
-              <label>Lección asociada (opcional — el alumno la verá antes de responder)</label>
-              <select value={form.lessonId} onChange={e => setForm(f => ({...f, lessonId: e.target.value}))}>
-                <option value="">Sin lección asociada</option>
-                {lessons.filter(l => l.subject === form.subject).map(l => (
-                  <option key={l.id} value={l.id}>{l.title}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field full"><label>Descripción</label>
-              <textarea value={form.description} rows={2} onChange={e => setForm(f => ({...f, description: e.target.value}))} placeholder="Instrucciones para el alumno..."/>
-            </div>
-            <div className="field"><label>Fecha límite (opcional)</label>
-              <input type="date" value={form.dueDate} onChange={e => setForm(f => ({...f, dueDate: e.target.value}))}/>
-            </div>
-            <div className="field full"><label>Asignar a alumnos</label>
-              <div className="assign-grid">
-                {students.map(s => (
-                  <label key={s.id} className={`assign-chip ${form.assignedTo.includes(s.id) ? 'selected' : ''}`}>
-                    <input type="checkbox" checked={form.assignedTo.includes(s.id)}
-                      onChange={e => setForm(f => ({...f, assignedTo: e.target.checked ? [...f.assignedTo, s.id] : f.assignedTo.filter(x => x !== s.id)}))}/>
-                    {s.firstName} {s.lastName}
-                  </label>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="questions-section">
-            <div className="qs-header">
-              <h4>Preguntas</h4>
-              <button className="btn-outline sm" onClick={addQuestion} type="button"><Plus size={13}/> Agregar</button>
-            </div>
-            {form.subject === 'Matemáticas' && <div className="math-info"><AlertTriangle size={13}/> Matemáticas usa desarrollo abierto con anti-copiado.</div>}
-            {form.questions.map((q, idx) => (
-              <div className="q-builder" key={q.id}>
-                <div className="qb-header">
-                  <span>P{idx + 1} · {q.type === 'open' ? 'Desarrollo' : 'Opción múltiple'}</span>
-                  <div className="qb-actions">
-                    <div className="field-inline"><label>Pts</label>
-                      <input type="number" min={1} max={100} value={q.points} style={{width:60}} onChange={e => updateQ(q.id, { points: +e.target.value })}/>
-                    </div>
-                    <button className="icon-btn danger sm" onClick={() => removeQ(q.id)}><Trash2 size={13}/></button>
-                  </div>
-                </div>
-                <textarea rows={2} className="q-input" placeholder="Enunciado" value={q.text} onChange={e => updateQ(q.id, { text: e.target.value })}/>
-                <label className="sandbox-toggle-label">
-                  <input type="checkbox" checked={q.hasSandbox ?? false} onChange={e => updateQ(q.id, { hasSandbox: e.target.checked })}/>
-                  <span>🎨 Habilitar sandbox (texto + dibujo libre)</span>
-                </label>
-                {q.type === 'multiple' && q.options && (
-                  <div className="options-builder">
-                    {q.options.map((opt, oi) => (
-                      <div key={oi} className="opt-row">
-                        <input type="radio" name={`correct-${q.id}`} checked={q.correctOption === oi} onChange={() => updateQ(q.id, { correctOption: oi })} title="Correcta"/>
-                        <span className="opt-letter">{String.fromCharCode(65+oi)}</span>
-                        <input type="text" value={opt} placeholder={`Opción ${String.fromCharCode(65+oi)}`}
-                          onChange={e => { const opts = [...(q.options??[])]; opts[oi]=e.target.value; updateQ(q.id,{options:opts}) }}/>
-                      </div>
-                    ))}
-                    <p className="hint-text">El círculo marcado = respuesta correcta.</p>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          {err && <div className="error-msg"><AlertTriangle size={13}/> {err}</div>}
-          <div className="form-actions">
-            <button className="btn-outline" onClick={() => { setShowForm(false); setErr('') }}>Cancelar</button>
-            <button className="btn-primary" onClick={save} disabled={saving}>
-              {saving ? <><Loader2 size={14} className="spin"/> Guardando...</> : 'Guardar práctica'}
-            </button>
-          </div>
-        </div>
       )}
 
       <div className="practice-list">
@@ -562,6 +426,7 @@ function ReviewCard({ sub, expanded, setExpanded, scores, setScores, notes, setN
               return (
                 <div className="rq-card" key={q.id}>
                   <div className="rq-header"><span>P{idx+1}: {q.text}</span><span className="rq-pts">{q.points} pts</span></div>
+                  {q.imageUrl && <div className="q-image-preview"><SecureImage url={q.imageUrl} alt="Figura"/></div>}
                   {q.type === 'multiple'
                     ? <div className={`rq-answer mc ${correct ? 'correct' : 'wrong'}`}>
                         {correct ? <Check size={14}/> : <X size={14}/>}

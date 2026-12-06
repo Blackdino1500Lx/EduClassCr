@@ -1,11 +1,12 @@
 import { useState, useRef, useEffect } from 'react'
 import JSZip from 'jszip'
 import type { Lesson, Student, Subject, Grade } from '../lib/data'
-import { db, qImages, hasPdf } from '../lib/data'
+import { db, hasPdf } from '../lib/data'
 import CreatePracticeModal from './CreatePracticeModal'
+import { openSignedFile, teacherResolver } from '../lib/files'
 import {
   Upload, FileText, Search, Eye, EyeOff, Users, X, AlertTriangle,
-  Loader2, CheckCircle, FolderOpen, Filter, Sparkles, Image as ImageIcon, Trash2
+  Loader2, CheckCircle, FolderOpen, Filter, Sparkles, Trash2
 } from 'lucide-react'
 
 interface Props { lessons: Lesson[]; students: Student[]; reload: () => void }
@@ -33,6 +34,17 @@ function detectSubject(path: string): Subject {
   if (/social|historia|geograf/i.test(path)) return 'Estudios Sociales'
   if (/ingl[eé]s|english/i.test(path)) return 'Inglés'
   return 'Matemáticas'
+}
+
+// Identificador del material dentro de un ZIP de PDFs (carpeta + archivo):
+// evita volver a subir el mismo PDF si se carga el ZIP otra vez.
+function buildExamKey(input: string): string {
+  return input
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/\.pdf$/i, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
 }
 
 function friendlyTitle(filePath: string): string {
@@ -112,7 +124,7 @@ function AssignModal({ lesson, students, onClose, onSave }: {
 }
 
 // ── Componente para agrupar por materia ─────────────────────────
-function SubjectSection({ subject, lessons, students, onAssign, onToggleActive, onCreatePractice, onDelete, onAddImages }: {
+function SubjectSection({ subject, lessons, students, onAssign, onToggleActive, onCreatePractice, onDelete }: {
   subject: Subject
   lessons: Lesson[]
   students: Student[]
@@ -120,7 +132,6 @@ function SubjectSection({ subject, lessons, students, onAssign, onToggleActive, 
   onToggleActive: (lesson: Lesson) => void
   onCreatePractice: (lesson: Lesson) => void
   onDelete: (lesson: Lesson) => void
-  onAddImages: (lesson: Lesson, zip: File) => void
 }) {
   if (lessons.length === 0) return null
   
@@ -160,17 +171,10 @@ function SubjectSection({ subject, lessons, students, onAssign, onToggleActive, 
                   <Sparkles size={13}/> Crear práctica
                 </button>
               )}
-              {l.examKey && (
-                <label className="btn-outline sm" style={{cursor:'pointer'}}>
-                  <ImageIcon size={13}/> Imágenes
-                  <input type="file" accept=".zip" style={{display:'none'}}
-                    onChange={e => { const f = e.target.files?.[0]; if (f) onAddImages(l, f); e.target.value = '' }}/>
-                </label>
-              )}
               {l.fileUrl && (
-                <a href={l.fileUrl} target="_blank" rel="noreferrer" className="btn-outline sm">
+                <button className="btn-outline sm" onClick={() => openSignedFile(teacherResolver, l.fileUrl!)}>
                   <FileText size={13}/> Ver PDF
-                </a>
+                </button>
               )}
               <button className="btn-outline sm btn-danger-outline" onClick={() => onDelete(l)}>
                 <Trash2 size={13}/> Borrar
@@ -194,14 +198,12 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
   const [assignTarget, setAssignTarget] = useState<Lesson | null>(null)
   const [createTarget, setCreateTarget] = useState<Lesson | null>(null)
   const [pendingFile, setPendingFile]       = useState<File | null>(null)
-  const [pendingImagesZip, setPendingImagesZip] = useState<File | null>(null)
   const [pendingTitle, setPendingTitle]     = useState('')
   const [pendingGrade, setPendingGrade]     = useState<Grade>('7° Grado')
   const [pendingSubject, setPendingSubject] = useState<Subject>('Matemáticas')
   const [pendingDesc, setPendingDesc]       = useState('')
   const zipRef = useRef<HTMLInputElement>(null)
   const pdfRef = useRef<HTMLInputElement>(null)
-  const imagesZipRef = useRef<HTMLInputElement>(null)
   const progressRef = useRef<HTMLDivElement>(null)
   const lessonsRef = useRef(lessons)
   useEffect(() => { lessonsRef.current = lessons }, [lessons])
@@ -218,14 +220,6 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
     setPendingSubject(subject)
     setPendingTitle(`${grade} · ${baseName}`)
     setPendingDesc('')
-    setPendingImagesZip(null)
-    e.target.value = ''
-  }
-
-  const handleImagesZip = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setPendingImagesZip(file)
     e.target.value = ''
   }
 
@@ -235,8 +229,6 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
 
     // Capture refs before closing modal
     const file       = pendingFile
-    const imagesZip  = pendingImagesZip
-    const examKey    = qImages.buildExamKey(pendingTitle.replace(/[^a-zA-Z0-9]/g, '_'))
 
     const job: UploadJob = {
       name: file.name,
@@ -250,23 +242,15 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
 
     // Close modal first so the upload progress card is visible
     setPendingFile(null)
-    setPendingImagesZip(null)
     setJobs([job])
     setUploadDone(false)
     setTimeout(() => progressRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100)
 
     try {
-      const res = await runUploadFiles([{ job, file }], examKey)
-
-      let imgMsg = ''
-      if (imagesZip && res.done > 0) {
-        const r = await qImages.importZip(imagesZip, examKey)
-        imgMsg = `\nImágenes: ${r.ok} subidas`
-        if (r.skipped.length) imgMsg += `\nSin número de pregunta reconocido: ${r.skipped.join(', ')}`
-      }
+      const res = await runUploadFiles([{ job, file }])
 
       if (res.done > 0) {
-        alert(`✅ "${job.customTitle ?? job.name}" se guardó en la Biblioteca.${imgMsg}`)
+        alert(`✅ "${job.customTitle ?? job.name}" se guardó en la Biblioteca.\nLas imágenes de las preguntas se cargan al crear la práctica.`)
       } else if (res.skipped > 0) {
         alert(`⚠️ Ya existe un material con el archivo "${job.name}".\n\nSi querés volver a subirlo, cambiá el nombre del PDF (por ejemplo "${job.name.replace(/\.pdf$/i, '')}_v2.pdf").`)
       }
@@ -309,7 +293,7 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
       const j = updated[i]
       const jFolder  = j.path.split('/').slice(-2, -1)[0] ?? ''
       const jBase    = j.name.replace(/\.pdf$/i, '')
-      const jExamKey = qImages.buildExamKey(`${jFolder}_${jBase}`)
+      const jExamKey = buildExamKey(`${jFolder}_${jBase}`)
       const exists   = lessons.some(l => l.fileName === j.name && l.examKey === jExamKey)
       if (exists) { updated[i] = { ...j, status: 'skipped' }; setJobs([...updated]); continue }
 
@@ -341,7 +325,7 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
     reload()
   }
 
-  const runUploadFiles = async (pairs: { job: UploadJob; file: File }[], examKey: string): Promise<{ done: number; skipped: number; error: number }> => {
+  const runUploadFiles = async (pairs: { job: UploadJob; file: File }[]): Promise<{ done: number; skipped: number; error: number }> => {
     setUploading(true)
     const updated = pairs.map(p => p.job)
     const result = { done: 0, skipped: 0, error: 0 }
@@ -360,7 +344,7 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
           content:    job.customDesc  ?? `Material — ${job.grade}.`,
           fileUrl:    url,
           fileName:   job.name,
-          examKey:    examKey,
+          examKey:    buildExamKey(job.name),
           pageImages: [],
           assignedTo: [],
           isActive:   false,
@@ -381,7 +365,7 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
     return result
   }
 
-  // ── Toggle active + assign + add images ────────────────────────
+  // ── Toggle active + assign ────────────────────────
   const toggleActive = async (l: Lesson) => {
     try { await db.lessons.update({ ...l, isActive: !l.isActive }); reload() }
     catch (e: any) { alert('Error al guardar:\n' + (e?.message ?? e)) }
@@ -401,13 +385,6 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
     if (!assignTarget) return
     await db.lessons.update({ ...assignTarget, assignedTo: ids, isActive: ids.length > 0 })
     setAssignTarget(null); reload()
-  }
-
-  const addImages = async (l: Lesson, zip: File) => {
-    try {
-      const r = await qImages.importZip(zip, l.examKey!)
-      alert(`Imágenes: ${r.ok} subidas.` + (r.skipped.length ? `\nSin reconocer: ${r.skipped.join(', ')}` : ''))
-    } catch (e: any) { alert('Error subiendo imágenes:\n' + (e?.message ?? e)) }
   }
 
   // ── Filtered lessons ───────────────────────────────────────────
@@ -456,8 +433,8 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
         <div className="lup-option">
           <div className="lup-icon"><FileText size={24}/></div>
           <div className="lup-text">
-            <strong>Subir PDF individual + Imágenes</strong>
-            <span>Selecciona un PDF y opcionalmente un ZIP de imágenes</span>
+            <strong>Subir PDF individual</strong>
+            <span>Las imágenes de las preguntas se cargan al crear la práctica</span>
           </div>
           <button className="btn-outline" onClick={() => pdfRef.current?.click()} disabled={uploading}>
             <Upload size={14}/> Elegir PDF
@@ -466,7 +443,7 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
         </div>
       </div>
 
-      {/* Single PDF — full form modal with images upload */}
+      {/* Single PDF — form modal */}
       {pendingFile && (
         <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setPendingFile(null)}>
           <div className="modal-card" style={{maxWidth:550}}>
@@ -515,44 +492,12 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
                     placeholder="Ej: Convocatoria 01 — Geometría y Trigonometría"
                   />
                 </div>
-                
-                {/* ── SECCIÓN PARA IMÁGENES ── */}
-                <div className="field full" style={{borderTop: '1px solid #e2e8f0', paddingTop: '1rem', marginTop: '0.5rem'}}>
-                  <label>📷 ZIP de imágenes (opcional)</label>
-                  <div className="image-zip-upload">
-                    <button 
-                      type="button"
-                      className="btn-outline"
-                      onClick={() => imagesZipRef.current?.click()}
-                    >
-                      <ImageIcon size={14}/> {pendingImagesZip ? 'Cambiar ZIP' : 'Seleccionar ZIP de imágenes'}
-                    </button>
-                    {pendingImagesZip && (
-                      <span className="selected-file">
-                        ✅ {pendingImagesZip.name}
-                      </span>
-                    )}
-                    <input 
-                      ref={imagesZipRef} 
-                      type="file" 
-                      accept=".zip" 
-                      style={{display:'none'}} 
-                      onChange={handleImagesZip}
-                    />
-                  </div>
-                  <small className="hint-text">
-                    Las imágenes se asociarán automáticamente por número de pregunta (ej: 1.png, 2.jpg, etc.)
-                  </small>
-                </div>
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn-outline" onClick={() => {
-                setPendingFile(null)
-                setPendingImagesZip(null)
-              }}>Cancelar</button>
+              <button className="btn-outline" onClick={() => setPendingFile(null)}>Cancelar</button>
               <button className="btn-primary" onClick={confirmSinglePdf} disabled={uploading}>
-                {uploading ? <><Loader2 size={14} className="spin"/> Subiendo...</> : <><Upload size={14}/> Subir {pendingImagesZip ? 'PDF + imágenes' : 'solo PDF'}</>}
+                {uploading ? <><Loader2 size={14} className="spin"/> Subiendo...</> : <><Upload size={14}/> Subir PDF</>}
               </button>
             </div>
           </div>
@@ -641,7 +586,6 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
                 onToggleActive={toggleActive}
                 onCreatePractice={setCreateTarget}
                 onDelete={deleteLesson}
-                onAddImages={addImages}
               />
             ))}
           </div>
@@ -651,6 +595,7 @@ export default function LibraryTab({ lessons, students, reload }: Props) {
       {createTarget && (
         <CreatePracticeModal
           lesson={createTarget}
+          lessons={lessons}
           students={students}
           onClose={() => setCreateTarget(null)}
           onSaved={() => { setCreateTarget(null); reload() }}

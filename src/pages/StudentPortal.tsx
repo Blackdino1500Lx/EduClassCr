@@ -1,9 +1,10 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useMemo } from 'react'
 import type { AppView } from '../App'
 import type { Student, Practice, Lesson, Answer } from '../lib/data'
 import { studentApi, StudentApiError } from '../lib/data'
 import { ArrowLeft, BookOpen, Lock, AlertTriangle, CheckCircle, Clock, Send, ChevronRight, Loader2, FileText, ChevronDown, ChevronUp } from 'lucide-react'
 import MathSandbox from '../components/MathSandbox'
+import { FilesProvider, PdfViewer, SecureImage, studentResolver } from '../lib/files'
 
 interface Props {
   setView: (v: AppView) => void
@@ -77,6 +78,8 @@ export default function StudentPortal({ setView }: Props) {
   const [submittedIds, setSubmittedIds] = useState<Set<string>>(new Set())
   const [lessonExpanded, setLessonExpanded] = useState(true)
   const flagsRef = useRef<string[]>([])
+  // Enlaces firmados de los archivos de este alumno (vencen a los 10 min).
+  const files = useMemo(() => studentResolver(token ?? ''), [token])
 
   // Sesión vencida o inválida: volver al login con el mensaje del servidor.
   const backToLogin = (msg: string) => {
@@ -258,9 +261,11 @@ export default function StudentPortal({ setView }: Props) {
           {activeLesson.fileUrl && (
             <div className="lesson-section">
               <div className="lesson-section-header"><span>📄 Documento</span></div>
-              <a href={activeLesson.fileUrl} target="_blank" rel="noreferrer" className="btn-outline">
-                <FileText size={14}/> Abrir {activeLesson.fileName ?? 'documento'}
-              </a>
+              <FilesProvider resolver={files}>
+                {(activeLesson.fileName ?? activeLesson.fileUrl).toLowerCase().split('?')[0].endsWith('.pdf')
+                  ? <PdfViewer url={activeLesson.fileUrl}/>
+                  : <div className="file-error"><FileText size={14}/> Este documento ({activeLesson.fileName ?? 'archivo'}) solo lo puede abrir tu tutora.</div>}
+              </FilesProvider>
             </div>
           )}
 
@@ -333,7 +338,9 @@ export default function StudentPortal({ setView }: Props) {
                 <p className="q-text">{q.text}</p>
                 {q.imageUrl && (
                   <div className="q-image-preview">
-                    <img src={q.imageUrl} alt="Figura" style={{maxWidth:'100%',borderRadius:8,margin:'8px 0'}}/>
+                    <FilesProvider resolver={files}>
+                      <SecureImage url={q.imageUrl} alt="Figura" style={{maxWidth:'100%',borderRadius:8,margin:'8px 0'}}/>
+                    </FilesProvider>
                   </div>
                 )}
                 {q.type==='open'
