@@ -6,8 +6,16 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
 
 export async function extractTextFromUrl(url: string): Promise<string> {
   const resp   = await fetch(url)
+  if (!resp.ok) throw new Error(`No se pudo descargar el PDF (HTTP ${resp.status}).`)
   const buffer = await resp.arrayBuffer()
   return extractTextFromBuffer(buffer)
+}
+
+// Abre un PDF para dibujarlo en la página (visor del alumno).
+export async function openPdf(url: string) {
+  const resp = await fetch(url)
+  if (!resp.ok) throw new Error(`No se pudo descargar el PDF (HTTP ${resp.status}).`)
+  return pdfjsLib.getDocument({ data: await resp.arrayBuffer() }).promise
 }
 
 export async function extractTextFromFile(file: File): Promise<string> {

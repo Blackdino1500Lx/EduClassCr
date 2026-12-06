@@ -1,9 +1,10 @@
-import { useState, useRef } from 'react'
+import { useState } from 'react'
 import type { ChangeEvent } from 'react'
 import type { Lesson, Student, Subject } from '../lib/data'
-import { db, qImages, hasPdf } from '../lib/data'
+import { db, hasPdf } from '../lib/data'
 import CreatePracticeModal from './CreatePracticeModal'
-import { Plus, Trash2, AlertTriangle, Loader2, FileText, Users, Eye, EyeOff, Upload, Sparkles, Image as ImageIcon } from 'lucide-react'
+import { openSignedFile, teacherResolver } from '../lib/files'
+import { Plus, Trash2, AlertTriangle, Loader2, FileText, Users, Eye, EyeOff, Upload, Sparkles } from 'lucide-react'
 
 const SUBJECTS: Subject[] = ['Matemáticas', 'Español', 'Ciencias', 'Estudios Sociales', 'Inglés']
 
@@ -68,9 +69,9 @@ function SubjectSection({ subject, lessons, onToggleActive, onRemove, onCreatePr
               <div className="lesson-expanded" style={{marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid #e2e8f0'}}>
                 {l.content && <p className="lesson-content" style={{fontSize: '0.875rem', marginBottom: '0.75rem'}}>{l.content}</p>}
                 {l.fileUrl && (
-                  <a href={l.fileUrl} target="_blank" rel="noreferrer" className="btn-outline sm">
+                  <button className="btn-outline sm" onClick={() => openSignedFile(teacherResolver, l.fileUrl!)}>
                     <FileText size={13}/> Ver documento
-                  </a>
+                  </button>
                 )}
                 {l.youtubeUrl && ytEmbed(l.youtubeUrl) && (
                   <div className="yt-preview" style={{marginTop: 12}}>
@@ -111,8 +112,6 @@ export default function LessonsTab({ lessons, students, reload }: Props) {
   const [err, setErr]             = useState('')
   const [uploading, setUploading] = useState(false)
   const [createTarget, setCreateTarget] = useState<Lesson | null>(null)
-  const [pendingImagesZip, setPendingImagesZip] = useState<File | null>(null)
-  const imagesZipRef = useRef<HTMLInputElement>(null)
 
   const [form, setForm] = useState({
     title: '', subject: SUBJECTS[0] as Subject,
@@ -132,13 +131,6 @@ export default function LessonsTab({ lessons, students, reload }: Props) {
     finally { setUploading(false) }
   }
 
-  const handleImagesZip = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setPendingImagesZip(file)
-    e.target.value = ''
-  }
-
   const save = async () => {
     if (!form.title.trim())           { setErr('El título es requerido'); return }
     if (form.assignedTo.length === 0) { setErr('Asigná a al menos un alumno'); return }
@@ -146,15 +138,7 @@ export default function LessonsTab({ lessons, students, reload }: Props) {
 
     setSaving(true); setErr('')
     try {
-      const examKey = qImages.buildExamKey(form.title.replace(/[^a-zA-Z0-9]/g, '_'))
-
-      await db.lessons.add({ ...form, examKey })
-
-      if (pendingImagesZip) {
-        const r = await qImages.importZip(pendingImagesZip, examKey)
-        if (r.skipped.length) alert(`Imágenes sin número reconocido: ${r.skipped.join(', ')}`)
-        setPendingImagesZip(null)
-      }
+      await db.lessons.add(form)
 
       await reload()
       setShowForm(false)
@@ -227,34 +211,6 @@ export default function LessonsTab({ lessons, students, reload }: Props) {
             </div>
 
             <div className="field full">
-              <label>📷 ZIP de imágenes (opcional)</label>
-              <div className="image-zip-upload">
-                <button
-                  type="button"
-                  className="btn-outline"
-                  onClick={() => imagesZipRef.current?.click()}
-                >
-                  <ImageIcon size={14}/> {pendingImagesZip ? 'Cambiar ZIP' : 'Seleccionar ZIP de imágenes'}
-                </button>
-                {pendingImagesZip && (
-                  <span className="selected-file">
-                    ✅ {pendingImagesZip.name}
-                  </span>
-                )}
-                <input
-                  ref={imagesZipRef}
-                  type="file"
-                  accept=".zip"
-                  style={{display:'none'}}
-                  onChange={handleImagesZip}
-                />
-              </div>
-              <small className="hint-text">
-                Las imágenes se asociarán automáticamente por número de pregunta al crear prácticas
-              </small>
-            </div>
-
-            <div className="field full">
               <label>Video de YouTube (URL)</label>
               <div className="input-icon-wrap">
                 📺
@@ -292,11 +248,7 @@ export default function LessonsTab({ lessons, students, reload }: Props) {
 
           {err && <div className="error-msg"><AlertTriangle size={13}/> {err}</div>}
           <div className="form-actions">
-            <button className="btn-outline" onClick={() => {
-              setShowForm(false);
-              setErr('');
-              setPendingImagesZip(null);
-            }}>Cancelar</button>
+            <button className="btn-outline" onClick={() => { setShowForm(false); setErr('') }}>Cancelar</button>
             <button className="btn-primary" onClick={save} disabled={saving}>
               {saving ? <><Loader2 size={14} className="spin"/> Guardando...</> : 'Guardar lección'}
             </button>
@@ -325,6 +277,7 @@ export default function LessonsTab({ lessons, students, reload }: Props) {
       {createTarget && (
         <CreatePracticeModal
           lesson={createTarget}
+          lessons={lessons}
           students={students}
           onClose={() => setCreateTarget(null)}
           onSaved={() => { setCreateTarget(null); reload() }}
