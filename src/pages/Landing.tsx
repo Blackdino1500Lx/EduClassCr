@@ -91,7 +91,7 @@ export default function Landing({ setView }: Props) {
       <footer className="landing-footer">
         <div className="footer-inner">
           <div className="nav-logo"><BookOpen size={18}/><span>EduClass</span></div>
-          <span>© 2026 EduClass <a href="https://edevcr.netlify.app/">powered by E+Dev</a> Todos los derechos reservados</span>
+          <span>© 2026 EduClass <a href="https://edevcr.com" target="_blank" rel="noopener">powered by E+Dev</a> Todos los derechos reservados</span>
         </div>
       </footer>
     </div>
